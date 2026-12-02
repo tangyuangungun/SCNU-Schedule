@@ -87,6 +87,7 @@ public class MainActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private GestureDetector gestureDetector;
     private boolean switchingTab;
+    private boolean exactAlarmPrompted;
     private View updateBadge;
 
     @Override
@@ -129,6 +130,14 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!AppPrefs.reminderMinutes(this).isEmpty()) {
+            ReminderScheduler.scheduleAll(this);
+            requestExactAlarmPermissionIfNeeded();
+        }
+    }
     @Override
     protected void onDestroy() {
         if (engine != null) engine.stop();
@@ -1376,7 +1385,7 @@ public class MainActivity extends Activity {
             render();
             if (!values.isEmpty()) {
                 requestNotificationPermissionIfNeeded();
-                if (AppPrefs.REMINDER_TYPE_ALARM.equals(type)) requestExactAlarmPermissionIfNeeded();
+                requestExactAlarmPermissionIfNeeded();
             }
         }, "取消", null, true);
     }
@@ -1388,16 +1397,22 @@ public class MainActivity extends Activity {
     }
 
     private void requestExactAlarmPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || exactAlarmPrompted) return;
         AlarmManager manager = (AlarmManager) getSystemService(ALARM_SERVICE);
-        if (manager != null && !manager.canScheduleExactAlarms()) {
-            try {
-                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(intent);
-            } catch (Exception ignored) {
-            }
-        }
+        if (manager != null && manager.canScheduleExactAlarms()) return;
+        exactAlarmPrompted = true;
+        showStyledMessageDialog("需要精确闹钟权限",
+                "为了在你选择的时间准时提醒，请在系统设置中允许“闹钟和提醒”。\n\n"
+                        + "如果没有该权限，系统可能把提醒延迟到临近上课时才发送。",
+                "去开启", () -> {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Exception ignored) {
+                        toast("无法打开精确闹钟设置");
+                    }
+                }, "暂不", null, true);
     }
 
     private void confirmLogout() {
@@ -1634,6 +1649,7 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }
+
 
 
 
