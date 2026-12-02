@@ -17,6 +17,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -738,8 +742,9 @@ public class MainActivity extends Activity {
                 int start = Math.max(1, Math.min(GRID_PERIODS, course.periodStart()));
                 int end = Math.max(start, Math.min(GRID_PERIODS, course.periodEnd()));
                 int span = end - start + 1;
-                TextView block = text(courseBlockText(course, span), 10,
+                TextView block = text("", 10,
                         courseTextColor(), Typeface.BOLD);
+                block.setText(courseBlockLabel(course, span));
                 block.setGravity(Gravity.CENTER);
                 block.setLineSpacing(0, 0.95f);
                 block.setMaxLines(span >= 3 ? 8 : 4);
@@ -804,6 +809,15 @@ public class MainActivity extends Activity {
         return firstStart <= secondEnd && secondStart <= firstEnd;
     }
 
+    private CharSequence courseBlockLabel(Course course, int span) {
+        String content = courseBlockText(course, span);
+        if (!AppPrefs.hasCourseTimeOverride(this, course)) return content;
+        SpannableString label = new SpannableString("改 " + content);
+        label.setSpan(new ForegroundColorSpan(Color.parseColor("#D9480F")),
+                0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new StyleSpan(Typeface.BOLD), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return label;
+    }
     private String courseBlockText(Course course, int span) {
         String name = course.name == null ? "" : course.name;
         if (span <= 1) return name;
@@ -1626,6 +1640,7 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }
+
 
 
 
