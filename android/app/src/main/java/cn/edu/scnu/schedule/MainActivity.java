@@ -30,7 +30,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
+
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
@@ -410,28 +410,6 @@ public class MainActivity extends Activity {
         } else {
             showStyledDialog("隐私与权限说明", content, "我知道了", null, null, null, true);
         }
-    }
-
-    private void showSponsorDialog() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        TextView thanks = text("感谢你的支持，请作者喝一杯奶茶。", 14, textColor(), Typeface.BOLD);
-        thanks.setGravity(Gravity.CENTER);
-        content.addView(thanks);
-        content.addView(space(10));
-        ImageView qr = new ImageView(this);
-        qr.setAdjustViewBounds(true);
-        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        qr.setImageResource(R.drawable.sponsor_qr);
-        qr.setBackground(roundedStroke(cardColor(), 16, dividerColor()));
-        qr.setPadding(dp(6), dp(6), dp(6), dp(6));
-        content.addView(qr, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        content.addView(space(10));
-        TextView note = text("微信扫码即可支持，金额随意。", 12, mutedColor(), Typeface.NORMAL);
-        note.setGravity(Gravity.CENTER);
-        content.addView(note);
-        showStyledDialog("打赏作者", content, "关闭", null, null, null, true);
     }
 
     private Dialog showStyledDialog(String title, View content, String positiveText,
@@ -1051,8 +1029,7 @@ public class MainActivity extends Activity {
                 : "GitHub Releases、QQ 频道和 QQ 群";
         parent.addView(settingRow("版本与社区", communitySubtitle,
                 v -> showUpdateAndCommunityDialog()));
-        parent.addView(space(8));
-        parent.addView(settingRow("打赏作者", "请作者喝一杯奶茶", v -> showSponsorDialog()));
+
         parent.addView(space(18));
 
         Button logout = secondaryButton("退出登录");
@@ -1649,6 +1626,7 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }
+
 
 
 
