@@ -3,17 +3,24 @@ package cn.edu.scnu.schedule;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlarmManager;
-import android.app.AlertDialog;
+
+import android.app.Dialog;
+import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -27,6 +34,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
@@ -83,6 +91,7 @@ public class MainActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private GestureDetector gestureDetector;
     private boolean switchingTab;
+    private boolean exactAlarmPrompted;
     private View updateBadge;
 
     @Override
@@ -110,6 +119,7 @@ public class MainActivity extends Activity {
             UpdateCheckScheduler.schedule(this);
             render();
             checkForUpdates(false);
+            maybeRunAutomaticSync();
         } else {
             showPrivacyDialog(true);
         }
@@ -124,6 +134,14 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!AppPrefs.reminderMinutes(this).isEmpty()) {
+            ReminderScheduler.scheduleAll(this);
+            requestExactAlarmPermissionIfNeeded();
+        }
+    }
     @Override
     protected void onDestroy() {
         if (engine != null) engine.stop();
@@ -164,6 +182,16 @@ public class MainActivity extends Activity {
             switchTabAnimated(nextTab);
             return true;
         }
+    }
+    private void maybeRunAutomaticSync() {
+        if (syncing || !AppPrefs.isLoggedIn(this) || !AppPrefs.hasStoredPassword(this)) return;
+        String frequency = AppPrefs.updateFrequency(this);
+        if (AppPrefs.FREQ_MANUAL.equals(frequency)) return;
+        long last = AppPrefs.lastUpdate(this);
+        if (last > 0 && System.currentTimeMillis() - last < SyncScheduler.intervalMs(frequency)) return;
+        pageHost.postDelayed(() -> {
+            if (!syncing && AppPrefs.isLoggedIn(this)) startSync();
+        }, 700L);
     }
     private void configureWindow() {
         Window window = getWindow();
@@ -227,6 +255,9 @@ public class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.setSmoothScrollingEnabled(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(18), dp(14), dp(18), hasSchedule ? dp(92) : dp(34));
@@ -352,28 +383,119 @@ public class MainActivity extends Activity {
     }
 
     private void showPrivacyDialog(boolean firstRun) {
-        String message = "本应用用于登录华南师范大学研究生系统并同步课表。\n\n"
-                + "1. 账号和密码仅用于登录学校系统；勾选保存后会加密存放在本机，不会发送到开发者服务器。\n"
-                + "2. 课表、提醒和界面设置仅保存在本机应用私有空间。\n"
-                + "3. 应用可能申请网络、通知、日历和精确闹钟权限，分别用于同步课表、上课提醒和导入日历。\n"
-                + "4. 应用不包含广告、统计或用户画像 SDK。\n"
-                + "5. 可通过退出登录、清除应用数据或卸载应用删除本地数据。\n\n"
-                + "完整说明请查看项目中的 PRIVACY.md。";
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle("隐私与权限说明")
-                .setMessage(message)
-                .setCancelable(!firstRun);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        String[] headings = {"账号与密码", "本机数据", "权限用途", "第三方服务", "删除数据"};
+        String[] bodies = {
+                "账号和密码仅用于登录华南师范大学研究生系统。勾选保存后会加密存放在本机，不会发送到开发者服务器。",
+                "课表、提醒、组件和界面设置仅保存在本机应用私有空间。",
+                "网络用于同步课表；通知用于上课提醒；日历用于导入课程；精确闹钟仅在你主动启用闹钟提醒时使用。",
+                "应用不包含广告、统计或用户画像 SDK。",
+                "可通过退出登录、清除应用数据或卸载应用删除本地数据。"
+        };
+        for (int i = 0; i < headings.length; i++) {
+            TextView heading = text((i + 1) + ". " + headings[i], 14, primary(), Typeface.BOLD);
+            TextView body = text(bodies[i], 13, mutedColor(), Typeface.NORMAL);
+            body.setLineSpacing(0, 1.28f);
+            body.setPadding(0, dp(4), 0, dp(12));
+            content.addView(heading);
+            content.addView(body);
+        }
+        TextView footer = text("完整说明请查看项目中的 PRIVACY.md。", 12, mutedColor(), Typeface.NORMAL);
+        footer.setLineSpacing(0, 1.2f);
+        content.addView(footer);
         if (firstRun) {
-            builder.setPositiveButton("同意并继续", (dialog, which) -> {
+            showStyledDialog("隐私与权限说明", content, "同意并继续", () -> {
                 AppPrefs.setPrivacyAccepted(this, true);
                 UpdateCheckScheduler.schedule(this);
                 render();
                 checkForUpdates(false);
-            }).setNegativeButton("不同意并退出", (dialog, which) -> finish());
+            }, "不同意并退出", this::finish, false);
         } else {
-            builder.setPositiveButton("我知道了", null);
+            showStyledDialog("隐私与权限说明", content, "我知道了", null, null, null, true);
         }
-        builder.show();
+    }
+
+    private Dialog showStyledDialog(String title, View content, String positiveText,
+                                    Runnable positiveAction, String negativeText,
+                                    Runnable negativeAction, boolean cancelable) {
+        return showStyledDialog(title, content, positiveText, positiveAction,
+                negativeText, negativeAction, null, null, cancelable);
+    }
+
+    private Dialog showStyledDialog(String title, View content, String positiveText,
+                                    Runnable positiveAction, String negativeText,
+                                    Runnable negativeAction, String neutralText,
+                                    Runnable neutralAction, boolean cancelable) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(18), dp(20), dp(16));
+        panel.setBackground(roundedStroke(cardColor(), 24, dividerColor()));
+        panel.setElevation(dp(16));
+
+        TextView heading = text(title, 21, textColor(), Typeface.BOLD);
+        panel.addView(heading);
+        panel.addView(space(12));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(space(14));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        if (neutralText != null) {
+            Button neutral = secondaryButton(neutralText);
+            neutral.setOnClickListener(v -> {
+                if (neutralAction != null) neutralAction.run();
+                dialog.dismiss();
+            });
+            actions.addView(neutral, new LinearLayout.LayoutParams(0, dp(44), 1f));
+            actions.addView(horizontalSpace(8));
+        }
+        if (negativeText != null) {
+            Button negative = secondaryButton(negativeText);
+            negative.setOnClickListener(v -> {
+                if (negativeAction != null) negativeAction.run();
+                dialog.dismiss();
+            });
+            actions.addView(negative, new LinearLayout.LayoutParams(0, dp(44), 1f));
+            actions.addView(horizontalSpace(8));
+        }
+        Button positive = primaryButton(positiveText);
+        positive.setOnClickListener(v -> {
+            if (positiveAction != null) positiveAction.run();
+            dialog.dismiss();
+        });
+        actions.addView(positive, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        panel.addView(actions);
+
+        dialog.setContentView(panel, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialog.setCancelable(cancelable);
+        dialog.setCanceledOnTouchOutside(cancelable);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        return dialog;
+    }
+    private void showStyledMessageDialog(String title, String message, String positiveText,
+                                         Runnable positiveAction, String negativeText,
+                                         Runnable negativeAction, boolean cancelable) {
+        TextView body = text(message, 13, mutedColor(), Typeface.NORMAL);
+        body.setLineSpacing(0, 1.3f);
+        showStyledDialog(title, body, positiveText, positiveAction,
+                negativeText, negativeAction, cancelable);
     }
     private void showLoginError(String message) {
         if (statusView != null) {
@@ -620,14 +742,16 @@ public class MainActivity extends Activity {
                 int start = Math.max(1, Math.min(GRID_PERIODS, course.periodStart()));
                 int end = Math.max(start, Math.min(GRID_PERIODS, course.periodEnd()));
                 int span = end - start + 1;
-                TextView block = text(courseBlockText(course, span), 10,
+                TextView block = text("", 10,
                         courseTextColor(), Typeface.BOLD);
+                block.setText(courseBlockLabel(course, span));
                 block.setGravity(Gravity.CENTER);
                 block.setLineSpacing(0, 0.95f);
                 block.setMaxLines(span >= 3 ? 8 : 4);
                 block.setPadding(dp(2), dp(3), dp(2), dp(2));
                 block.setBackground(rounded(courseColor(course), 8));
                 block.setOnClickListener(v -> showCourseDetails(course));
+                block.setOnLongClickListener(v -> { showEditCourseTimeDialog(course); return true; });
                 FrameLayout.LayoutParams blockParams = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, span * dp(GRID_ROW_HEIGHT_DP) - dp(4));
                 blockParams.topMargin = (start - 1) * dp(GRID_ROW_HEIGHT_DP) + dp(2);
@@ -685,6 +809,15 @@ public class MainActivity extends Activity {
         return firstStart <= secondEnd && secondStart <= firstEnd;
     }
 
+    private CharSequence courseBlockLabel(Course course, int span) {
+        String content = courseBlockText(course, span);
+        if (!AppPrefs.hasCourseTimeOverride(this, course)) return content;
+        SpannableString label = new SpannableString("改 " + content);
+        label.setSpan(new ForegroundColorSpan(Color.parseColor("#D9480F")),
+                0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new StyleSpan(Typeface.BOLD), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return label;
+    }
     private String courseBlockText(Course course, int span) {
         String name = course.name == null ? "" : course.name;
         if (span <= 1) return name;
@@ -755,6 +888,7 @@ public class MainActivity extends Activity {
         card.setBackground(roundedStroke(cardColor(), 18, dividerColor()));
         card.setClickable(true);
         card.setOnClickListener(v -> showCourseDetails(course));
+        card.setOnLongClickListener(v -> { showEditCourseTimeDialog(course); return true; });
         TextView name = text(course.name, 17, textColor(), Typeface.BOLD);
         TextView time = text(course.compactTime() + "   " + course.periods, 14,
                 primary(), Typeface.BOLD);
@@ -776,13 +910,92 @@ public class MainActivity extends Activity {
                 + "\n地点：" + safe(course.location)
                 + "\n周次：" + safe(course.weeks) + "    学分：" + safe(course.credits)
                 + "\n课程代码：" + safe(course.code);
-        new AlertDialog.Builder(this)
-                .setTitle(safe(course.name))
-                .setMessage(message)
-                .setPositiveButton("关闭", null)
-                .show();
+        showStyledMessageDialog(safe(course.name), message, "关闭", null, null, null, true);
     }
 
+    private void showEditCourseTimeDialog(Course course) {
+        int[] startParts = parseCourseTime(course.time, true);
+        int[] endParts = parseCourseTime(course.time, false);
+        final int[] selectedStart = {startParts[0], startParts[1]};
+        final int[] selectedEnd = {endParts[0], endParts[1]};
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(8), dp(20), dp(4));
+        TextView hint = text("仅修改本机显示和提醒时间，不影响学校系统。", 12, mutedColor(), Typeface.NORMAL);
+        hint.setLineSpacing(0, 1.2f);
+        panel.addView(hint);
+        panel.addView(space(12));
+
+        Button startButton = secondaryButton("上课时间 " + formatClock(selectedStart));
+        Button endButton = secondaryButton("下课时间 " + formatClock(selectedEnd));
+        panel.addView(startButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+        panel.addView(space(8));
+        panel.addView(endButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+
+        startButton.setOnClickListener(v -> {
+            TimePickerDialog picker = new TimePickerDialog(this, (view, hour, minute) -> {
+                selectedStart[0] = hour;
+                selectedStart[1] = minute;
+                startButton.setText("上课时间 " + formatClock(selectedStart));
+            }, selectedStart[0], selectedStart[1], true);
+            picker.setTitle("选择上课时间");
+            picker.show();
+        });
+        endButton.setOnClickListener(v -> {
+            TimePickerDialog picker = new TimePickerDialog(this, (view, hour, minute) -> {
+                selectedEnd[0] = hour;
+                selectedEnd[1] = minute;
+                endButton.setText("下课时间 " + formatClock(selectedEnd));
+            }, selectedEnd[0], selectedEnd[1], true);
+            picker.setTitle("选择下课时间");
+            picker.show();
+        });
+
+        boolean hasOverride = AppPrefs.hasCourseTimeOverride(this, course);
+        showStyledDialog("修改课程时间", panel, "保存", () -> {
+            if (minutesOfDay(selectedStart) >= minutesOfDay(selectedEnd)) {
+                toast("下课时间必须晚于上课时间");
+                return;
+            }
+            AppPrefs.saveCourseTimeOverride(this, course,
+                    formatClock(selectedStart), formatClock(selectedEnd));
+            ReminderScheduler.scheduleAll(this);
+            ScheduleWidgetProvider.updateAll(this);
+            render();
+            toast("课程时间已更新");
+        }, "取消", null, hasOverride ? "恢复默认" : null, () -> {
+            AppPrefs.clearCourseTimeOverride(this, course);
+            ReminderScheduler.scheduleAll(this);
+            ScheduleWidgetProvider.updateAll(this);
+            render();
+            toast("已恢复学校默认时间");
+        }, true);
+    }
+
+    private int[] parseCourseTime(String time, boolean start) {
+        String value = time == null ? "" : time.split("、")[0];
+        String[] range = value.split("-");
+        String target = start ? (range.length > 0 ? range[0] : "") : (range.length > 1 ? range[1] : "");
+        try {
+            String[] parts = target.trim().split(":");
+            int hour = Integer.parseInt(parts[0]);
+            int minute = Integer.parseInt(parts[1]);
+            if (hour >= 0 && hour < 24 && minute >= 0 && minute < 60) return new int[]{hour, minute};
+        } catch (Exception ignored) {
+        }
+        return start ? new int[]{8, 30} : new int[]{10, 0};
+    }
+
+    private int minutesOfDay(int[] value) {
+        return value[0] * 60 + value[1];
+    }
+
+    private String formatClock(int[] value) {
+        return String.format(Locale.CHINA, "%02d:%02d", value[0], value[1]);
+    }
     private void addMoreView(LinearLayout parent) {
         TextView subtitle = text("课表同步、日历、提醒和应用信息", 13, mutedColor(), Typeface.NORMAL);
         subtitle.setPadding(dp(2), 0, 0, dp(4));
@@ -830,6 +1043,7 @@ public class MainActivity extends Activity {
                 : "GitHub Releases、QQ 频道和 QQ 群";
         parent.addView(settingRow("版本与社区", communitySubtitle,
                 v -> showUpdateAndCommunityDialog()));
+
         parent.addView(space(18));
 
         Button logout = secondaryButton("退出登录");
@@ -880,7 +1094,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.4.2";
+            return "1.4.3";
         }
     }
 
@@ -889,30 +1103,61 @@ public class MainActivity extends Activity {
         String[] values = {AppPrefs.FREQ_MANUAL, AppPrefs.FREQ_WEEKLY, AppPrefs.FREQ_MONTHLY};
         String current = AppPrefs.updateFrequency(this);
         int checked = AppPrefs.FREQ_MANUAL.equals(current) ? 0 : AppPrefs.FREQ_MONTHLY.equals(current) ? 2 : 1;
-        new AlertDialog.Builder(this)
-                .setTitle("自动更新频率")
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    AppPrefs.setUpdateFrequency(this, values[which]);
-                    SyncScheduler.schedule(this, values[which]);
-                    dialog.dismiss();
-                    render();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
+        final int[] selected = {checked};
 
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        TextView intro = text("选择课表在后台自动同步的频率。", 13, mutedColor(), Typeface.NORMAL);
+        intro.setLineSpacing(0, 1.25f);
+        content.addView(intro);
+        content.addView(space(12));
+        RadioGroup group = new RadioGroup(this);
+        group.setOrientation(RadioGroup.VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            RadioButton option = new RadioButton(this);
+            option.setText(labels[i]);
+            option.setTextColor(textColor());
+            option.setTextSize(15);
+            option.setPadding(dp(4), dp(8), dp(4), dp(8));
+            option.setButtonTintList(android.content.res.ColorStateList.valueOf(primary()));
+            final int index = i;
+            option.setOnCheckedChangeListener((button, isChecked) -> {
+                if (isChecked) selected[0] = index;
+            });
+            group.addView(option);
+            if (i == checked) option.setChecked(true);
+        }
+        content.addView(group);
+        showStyledDialog("自动更新频率", content, "保存", () -> {
+            AppPrefs.setUpdateFrequency(this, values[selected[0]]);
+            SyncScheduler.schedule(this, values[selected[0]]);
+            render();
+        }, "取消", null, true);
+    }
     private void showUpdateAndCommunityDialog() {
-        String[] items = {"检查 GitHub 更新", "打开 GitHub Releases", "加入 QQ 频道", "加入 QQ 群"};
-        new AlertDialog.Builder(this)
-                .setTitle("版本与社区")
-                .setItems(items, (dialog, which) -> {
-                    if (which == 0) checkForUpdates(true);
-                    else if (which == 1) openUrl(RELEASES_PAGE);
-                    else if (which == 2) openUrl(QQ_CHANNEL_URL);
-                    else if (which == 3) openUrl(QQ_GROUP_URL);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        final Dialog[] holder = new Dialog[1];
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        TextView intro = text("检查更新、下载正式版本或加入交流社区。", 13, mutedColor(), Typeface.NORMAL);
+        intro.setLineSpacing(0, 1.25f);
+        content.addView(intro);
+        content.addView(space(10));
+        View check = settingRow("检查 GitHub 更新", "检查最新 Release、预发布版和 Tags",
+                v -> { holder[0].dismiss(); checkForUpdates(true); });
+        View releases = settingRow("打开 GitHub Releases", "查看版本说明和安装包",
+                v -> { holder[0].dismiss(); openUrl(RELEASES_PAGE); });
+        View channel = settingRow("加入 QQ 频道", "获取更新通知和交流信息",
+                v -> { holder[0].dismiss(); openUrl(QQ_CHANNEL_URL); });
+        View group = settingRow("加入 QQ 群", "群号 1126483712",
+                v -> { holder[0].dismiss(); openUrl(QQ_GROUP_URL); });
+        content.addView(check);
+        content.addView(space(8));
+        content.addView(releases);
+        content.addView(space(8));
+        content.addView(channel);
+        content.addView(space(8));
+        content.addView(group);
+        holder[0] = showStyledDialog("版本与社区", content, "关闭", null, null, null, true);
     }
     private void checkForUpdates(boolean userInitiated) {
         if (!userInitiated && !UpdateChecker.shouldCheck(this)) {
@@ -932,20 +1177,12 @@ public class MainActivity extends Activity {
                         String message = "当前版本：v" + versionName() + "\n\n"
                                 + (notes == null || notes.isEmpty()
                                 ? "请前往 GitHub Releases 查看更新内容。" : abbreviateText(notes, 1200));
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("发现新版本 v" + version)
-                                .setMessage(message)
-                                .setPositiveButton("打开下载页", (dialog, which) -> openUrl(safeUrl))
-                                .setNegativeButton("稍后", null)
-                                .show();
+                        showStyledMessageDialog("发现新版本 v" + version, message,
+                                "打开下载页", () -> openUrl(safeUrl), "稍后", null, true);
                     } else if (version == null || version.isEmpty()) {
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("暂未发现可用版本")
-                                .setMessage("GitHub 当前没有可识别的 Release 或新版本标签。\n\n"
-                                        + "发布后，App 会通过红点自动提示。")
-                                .setPositiveButton("打开 Releases", (dialog, which) -> openUrl(RELEASES_PAGE))
-                                .setNegativeButton("取消", null)
-                                .show();
+                        showStyledMessageDialog("暂未发现可用版本",
+                                "GitHub 当前没有可识别的 Release 或新版本标签。\n\n发布后，App 会通过红点自动提示。",
+                                "打开 Releases", () -> openUrl(RELEASES_PAGE), "取消", null, true);
                     } else {
                         toast("当前已是最新版本 v" + versionName());
                     }
@@ -957,13 +1194,9 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     refreshUpdateBadge();
                     if (!userInitiated) return;
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("无法检查更新")
-                            .setMessage("暂时无法访问 GitHub。可尝试直接打开 Releases 页面查看版本。\n\n"
-                                    + "错误：" + message)
-                            .setPositiveButton("打开 Releases", (dialog, which) -> openUrl(RELEASES_PAGE))
-                            .setNegativeButton("取消", null)
-                            .show();
+                    showStyledMessageDialog("无法检查更新",
+                            "暂时无法访问 GitHub。可尝试直接打开 Releases 页面查看版本。\n\n错误：" + message,
+                            "打开 Releases", () -> openUrl(RELEASES_PAGE), "取消", null, true);
                 });
             }
         });
@@ -1011,7 +1244,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     AppPrefs.saveCourses(MainActivity.this, semesterName, courses);
                     ScheduleWidgetProvider.updateAll(MainActivity.this);
-                    requestNotificationPermissionIfNeeded();
+                    if (!AppPrefs.reminderMinutes(MainActivity.this).isEmpty()) requestNotificationPermissionIfNeeded();
                     ReminderScheduler.scheduleAll(MainActivity.this);
                     SyncScheduler.schedule(MainActivity.this, AppPrefs.updateFrequency(MainActivity.this));
                     syncing = false;
@@ -1067,22 +1300,21 @@ public class MainActivity extends Activity {
                     toast(message);
                 })));
     }
-    private void showWidgetHelpDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("添加桌面小组件")
-                .setMessage("长按手机桌面空白处，选择“小组件”，找到“华师课表”，可添加：\n\n"
-                        + "• 今日课程：适合 2×2 小尺寸\n"
-                        + "• 本周概览：适合 4×2 中尺寸\n"
-                        + "• 一周课表：适合 4×4 大尺寸\n\n"
-                        + "小组件会自动读取本机保存的课表。")
-                .setPositiveButton("知道了", null)
-                .show();
-    }
     private void showReminderDialog() {
-        requestNotificationPermissionIfNeeded();
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(22), dp(4), dp(22), 0);
+
+        Set<Integer> current = AppPrefs.reminderMinutes(this);
+        CheckBox enable = new CheckBox(this);
+        enable.setText("启用上课提醒");
+        enable.setTextColor(textColor());
+        enable.setTextSize(15);
+        enable.setTypeface(Typeface.DEFAULT_BOLD);
+        enable.setButtonTintList(android.content.res.ColorStateList.valueOf(primary()));
+        enable.setChecked(!current.isEmpty());
+        panel.addView(enable);
+        panel.addView(space(8));
 
         TextView typeLabel = text("提醒方式", 14, textColor(), Typeface.BOLD);
         panel.addView(typeLabel);
@@ -1106,7 +1338,6 @@ public class MainActivity extends Activity {
         TextView timeLabel = text("提前时间", 14, textColor(), Typeface.BOLD);
         panel.addView(timeLabel);
         Integer[] options = {30, 15, 5};
-        Set<Integer> current = AppPrefs.reminderMinutes(this);
         CheckBox[] boxes = new CheckBox[options.length];
         for (int i = 0; i < options.length; i++) {
             CheckBox box = new CheckBox(this);
@@ -1118,26 +1349,36 @@ public class MainActivity extends Activity {
             boxes[i] = box;
             panel.addView(box);
         }
+        Runnable updateState = () -> {
+            boolean on = enable.isChecked();
+            typeGroup.setEnabled(on);
+            typeGroup.setAlpha(on ? 1f : 0.45f);
+            timeLabel.setAlpha(on ? 1f : 0.45f);
+            for (CheckBox box : boxes) {
+                box.setEnabled(on);
+                box.setAlpha(on ? 1f : 0.45f);
+            }
+        };
+        enable.setOnCheckedChangeListener((button, checked) -> updateState.run());
+        updateState.run();
 
-        new AlertDialog.Builder(this)
-                .setTitle("上课提醒")
-                .setView(panel)
-                .setPositiveButton("保存", (dialog, which) -> {
-                    LinkedHashSet<Integer> values = new LinkedHashSet<>();
-                    for (int i = 0; i < options.length; i++) if (boxes[i].isChecked()) values.add(options[i]);
-                    String type = alarm.isChecked()
-                            ? AppPrefs.REMINDER_TYPE_ALARM : AppPrefs.REMINDER_TYPE_MESSAGE;
-                    AppPrefs.setReminderType(this, type);
-                    AppPrefs.setReminderMinutes(this, values);
-                    ReminderScheduler.scheduleAll(this);
-                    toast(values.isEmpty() ? "已关闭上课提醒" : "提醒设置已保存");
-                    render();
-                    if (!values.isEmpty() && AppPrefs.REMINDER_TYPE_ALARM.equals(type)) {
-                        requestExactAlarmPermissionIfNeeded();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        showStyledDialog("上课提醒", panel, "保存", () -> {
+            LinkedHashSet<Integer> values = new LinkedHashSet<>();
+            if (enable.isChecked()) {
+                for (int i = 0; i < options.length; i++) if (boxes[i].isChecked()) values.add(options[i]);
+            }
+            String type = alarm.isChecked()
+                    ? AppPrefs.REMINDER_TYPE_ALARM : AppPrefs.REMINDER_TYPE_MESSAGE;
+            AppPrefs.setReminderType(this, type);
+            AppPrefs.setReminderMinutes(this, values);
+            ReminderScheduler.scheduleAll(this);
+            toast(values.isEmpty() ? "已关闭上课提醒" : "提醒设置已保存");
+            render();
+            if (!values.isEmpty()) {
+                requestNotificationPermissionIfNeeded();
+                requestExactAlarmPermissionIfNeeded();
+            }
+        }, "取消", null, true);
     }
     private void requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= 33
@@ -1147,23 +1388,27 @@ public class MainActivity extends Activity {
     }
 
     private void requestExactAlarmPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || exactAlarmPrompted) return;
         AlarmManager manager = (AlarmManager) getSystemService(ALARM_SERVICE);
-        if (manager != null && !manager.canScheduleExactAlarms()) {
-            try {
-                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(intent);
-            } catch (Exception ignored) {
-            }
-        }
+        if (manager != null && manager.canScheduleExactAlarms()) return;
+        exactAlarmPrompted = true;
+        showStyledMessageDialog("需要精确闹钟权限",
+                "为了在你选择的时间准时提醒，请在系统设置中允许“闹钟和提醒”。\n\n"
+                        + "如果没有该权限，系统可能把提醒延迟到临近上课时才发送。",
+                "去开启", () -> {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Exception ignored) {
+                        toast("无法打开精确闹钟设置");
+                    }
+                }, "暂不", null, true);
     }
 
     private void confirmLogout() {
-        new AlertDialog.Builder(this)
-                .setTitle("退出登录")
-                .setMessage("退出后会保留已下载课表，但停止自动更新和提醒。")
-                .setPositiveButton("退出", (dialog, which) -> {
+        showStyledMessageDialog("退出登录", "退出后会保留已下载课表，但停止自动更新和提醒。",
+                "退出", () -> {
                     ReminderScheduler.cancelAll(this, AppPrefs.courses(this));
                     SyncScheduler.schedule(this, AppPrefs.FREQ_MANUAL);
                     AppPrefs.clearCredentials(this);
@@ -1171,9 +1416,7 @@ public class MainActivity extends Activity {
                     activeTab = TAB_WEEK;
                     selectedSemesterKey = "";
                     render();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                }, "取消", null, true);
     }
 
     private void showWebVerification() {
@@ -1397,6 +1640,32 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

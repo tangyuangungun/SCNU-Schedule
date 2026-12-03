@@ -36,6 +36,17 @@ public final class ReminderScheduler {
         }
     }
 
+    static int minutesUntilStart(Course course) {
+        if (course == null) return -1;
+        java.time.LocalDate today = java.time.LocalDate.now();
+        if (course.weekdayNumber() != today.getDayOfWeek().getValue()) return -1;
+        SemesterCalendar.Semester semester = SemesterCalendar.resolve(today);
+        if (!semester.isInTerm(today) || !course.occursInWeek(semester.weekFor(today))) return -1;
+        Calendar start = Calendar.getInstance();
+        applyTime(start, course.time == null ? "" : course.time);
+        long diff = start.getTimeInMillis() - System.currentTimeMillis();
+        return diff <= 0 ? -1 : (int) Math.ceil(diff / 60_000.0);
+    }
     public static void scheduleCourse(Context context, int index, int leadMinutes) {
         List<Course> courses = AppPrefs.courses(context);
         if (index < 0 || index >= courses.size()) return;
@@ -48,16 +59,21 @@ public final class ReminderScheduler {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !manager.canScheduleExactAlarms()) {
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pending);
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pending);
             } else {
-                manager.setExact(AlarmManager.RTC_WAKEUP, trigger, pending);
+                manager.setAlarmClock(new AlarmManager.AlarmClockInfo(trigger, showIntent(context)), pending);
             }
         } catch (SecurityException ignored) {
             manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pending);
         }
     }
 
+    private static PendingIntent showIntent(Context context) {
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getActivity(context, 900001, intent, flags);
+    }
     private static PendingIntent pending(Context context, int index, int lead) {
         Intent intent = new Intent(context, ReminderReceiver.class);
         intent.putExtra("course_index", index);
@@ -112,3 +128,5 @@ public final class ReminderScheduler {
         }
     }
 }
+
+

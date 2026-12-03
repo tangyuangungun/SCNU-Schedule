@@ -14,8 +14,15 @@ public class ReminderReceiver extends BroadcastReceiver {
         List<Course> courses = AppPrefs.courses(context);
         if (index < 0 || index >= courses.size()) return;
         Course course = courses.get(index);
-        NotificationHelper.showReminder(context, course, lead, AppPrefs.reminderType(context));
+        int actualMinutes = ReminderScheduler.minutesUntilStart(course);
+        if (actualMinutes < 0) {
+            ReminderScheduler.scheduleCourse(context, index, lead);
+            return;
+        }
+        NotificationHelper.showReminder(context, course, Math.min(lead, actualMinutes), AppPrefs.reminderType(context));
         ReminderScheduler.scheduleCourse(context, index, lead);
     }
 }
+
+
 
