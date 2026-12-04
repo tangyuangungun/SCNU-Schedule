@@ -81,6 +81,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".WidgetRefreshReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".BootReceiver"
             android:exported="false">
             <intent-filter>
@@ -90,6 +94,7 @@
         </receiver>
     </application>
 </manifest>
+
 
 
 

@@ -135,7 +135,7 @@ final class UpdateChecker {
         connection.setReadTimeout(8_000);
         connection.setInstanceFollowRedirects(true);
         connection.setRequestProperty("Accept", accept);
-        connection.setRequestProperty("User-Agent", "SCNU-Schedule-App/1.4.2");
+        connection.setRequestProperty("User-Agent", "SCNU-Schedule-App/1.4.4");
         connection.setRequestProperty("Cache-Control", "no-cache");
         return connection;
     }
@@ -186,6 +186,7 @@ final class UpdateChecker {
         }
     }
 }
+
 
 
 

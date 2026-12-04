@@ -34,29 +34,35 @@ final class ScheduleWidgetRenderer {
         List<Course> courses = AppPrefs.courses(context);
         List<Course> visible = coursesForWeek(courses, currentWeek);
 
-        if (variant == VARIANT_TODAY) fillToday(context, views, semester, visible, today);
+        if (variant == VARIANT_TODAY) fillToday(context, views, courses, today);
         else if (variant == VARIANT_WEEK_STRIP) fillWeekStrip(context, views, semester, visible, today);
         else fillWeekGrid(context, views, semester, visible, today);
         return views;
     }
 
-    private static void fillToday(Context context, RemoteViews views, SemesterCalendar.Semester semester,
-                                  List<Course> weekCourses, LocalDate today) {
-        List<Course> todayCourses = new ArrayList<>();
+    private static void fillToday(Context context, RemoteViews views, List<Course> courses, LocalDate today) {
         int weekday = today.getDayOfWeek().getValue();
-        for (Course course : weekCourses) {
-            if (course.weekdayNumber() == weekday) todayCourses.add(course);
-        }
-        todayCourses.sort(Comparator.comparingInt(Course::periodStart));
+        List<Course> todayCourses = coursesForDay(coursesForWeek(courses,
+                SemesterCalendar.resolve(today).weekFor(today)), weekday);
+        boolean showTomorrow = hasFinishedAll(todayCourses, LocalTime.now());
+        LocalDate targetDate = showTomorrow ? today.plusDays(1) : today;
+        SemesterCalendar.Semester targetSemester = SemesterCalendar.resolve(targetDate);
+        int targetWeek = targetSemester.weekFor(targetDate);
+        List<Course> targetCourses = coursesForDay(
+                coursesForWeek(courses, targetWeek), targetDate.getDayOfWeek().getValue());
 
-        views.setTextViewText(R.id.widget_title, "今天 · " + weekdayShort(weekday));
+        views.setTextViewText(R.id.widget_title,
+                (showTomorrow ? "明天 · " : "今天 · ") + weekdayShort(targetDate.getDayOfWeek().getValue()));
         views.setTextViewText(R.id.widget_subtitle,
-                monthDay(today) + " · 第" + semester.weekFor(today) + "周 · " + todayCourses.size() + "门");
+                monthDay(targetDate) + " · 第" + targetWeek + "周 · " + targetCourses.size() + "门");
 
-        Course focus = focusCourse(todayCourses, LocalTime.now());
+        Course focus = showTomorrow
+                ? (targetCourses.isEmpty() ? null : targetCourses.get(0))
+                : focusCourse(targetCourses, LocalTime.now());
         if (focus == null) {
             views.setViewVisibility(R.id.widget_course_1, android.view.View.GONE);
             views.setViewVisibility(R.id.widget_course_2, android.view.View.GONE);
+            views.setTextViewText(R.id.widget_empty, showTomorrow ? "明天没有课程" : "今天没有课程");
             views.setViewVisibility(R.id.widget_empty, android.view.View.VISIBLE);
         } else {
             views.setViewVisibility(R.id.widget_course_1, android.view.View.VISIBLE);
@@ -66,6 +72,14 @@ final class ScheduleWidgetRenderer {
         }
     }
 
+    private static boolean hasFinishedAll(List<Course> courses, LocalTime now) {
+        LocalTime latestEnd = null;
+        for (Course course : courses) {
+            LocalTime end = courseEnd(course);
+            if (end != null && (latestEnd == null || end.isAfter(latestEnd))) latestEnd = end;
+        }
+        return latestEnd != null && !now.isBefore(latestEnd);
+    }
     private static void fillWeekStrip(Context context, RemoteViews views, SemesterCalendar.Semester semester,
                                       List<Course> courses, LocalDate today) {
         int week = semester.weekFor(today);
@@ -159,6 +173,17 @@ final class ScheduleWidgetRenderer {
         return courses.get(courses.size() - 1);
     }
 
+    private static LocalTime courseEnd(Course course) {
+        try {
+            String value = course.time == null ? "" : course.time.split("、")[0].trim();
+            int dash = value.indexOf('-');
+            if (dash < 0) return null;
+            value = value.substring(dash + 1).trim();
+            return value.isEmpty() ? null : LocalTime.parse(value);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
     private static LocalTime courseStart(Course course) {
         try {
             String value = course.time == null ? "" : course.time.trim();
@@ -219,3 +244,4 @@ final class ScheduleWidgetRenderer {
         return weekday >= 1 && weekday <= 7 ? names[weekday] : "";
     }
 }
+

@@ -39,6 +39,7 @@ public abstract class ScheduleWidgetProvider extends AppWidgetProvider {
                 ScheduleWidgetRenderer.VARIANT_WEEK_STRIP, R.layout.widget_schedule_week_strip);
         updateProvider(context, WeekGridScheduleWidgetProvider.class,
                 ScheduleWidgetRenderer.VARIANT_WEEK_GRID, R.layout.widget_schedule_week_grid);
+        WidgetRefreshScheduler.scheduleNext(context);
     }
 
     private static void updateProvider(Context context, Class<?> providerClass, int variant, int layoutId) {
@@ -58,3 +59,4 @@ public abstract class ScheduleWidgetProvider extends AppWidgetProvider {
         return PendingIntent.getActivity(context, requestCode, intent, flags);
     }
 }
+
